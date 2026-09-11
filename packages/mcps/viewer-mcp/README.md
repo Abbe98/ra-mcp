@@ -79,11 +79,10 @@ cannot render. It returns the reason plus a bildvisning link — material under 
 open-access age cutoff is still viewable to someone logged in to Riksarkivet's search
 service, so the link is an action the user can take.
 
-Any other outcome — a timeout, or a status outside the documented set (**503 is not in
-Riksarkivet's status table at all**) — is `unknown`, and the viewer **fails open** and
-renders. A server-side probe carries no session cookie, so it can see a denial where
-the user's own logged-in browser would succeed; a probe must never hide a page that
-would have loaded.
+**403 is the only status that means restricted.** Any other outcome — a timeout, or a
+status outside the documented 400/403/404/429 set — is `unknown`, and the viewer **fails
+open** and renders. A server-side probe carries no session cookie, so it cannot see what
+a logged-in user would see; a probe must never hide a page that would have loaded.
 
 ## Components
 

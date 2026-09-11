@@ -426,9 +426,10 @@ class HTTPClient:
 
         Deliberately bypasses ``_execute_with_retry``: the statuses this probe exists
         to detect are verdicts, not transient faults. A 403 ("saknar
-        rättighetsmärkning") never becomes a 200 on retry, and 503 sits in
-        ``_RETRYABLE_STATUS_CODES``, so going through the retry path would turn one
-        probe into three requests plus backoff on exactly the answers we care about.
+        rättighetsmärkning") never becomes a 200 on retry, and 429 — a rate-limit
+        answer a probe wants to report as-is — sits in ``_RETRYABLE_STATUS_CODES``,
+        so the retry path would turn one probe into three requests plus backoff and
+        make the caller wait to be told what the first response already said.
 
         Args:
             url: URL to probe.

@@ -181,8 +181,8 @@ async def test_resolve_marks_restricted_on_403(respx_mock):
 
 @respx.mock(assert_all_called=False)
 async def test_resolve_fails_open_on_unclassifiable_status(respx_mock):
-    """503 is not a documented Riksarkivet status — don't infer a denial from it."""
-    respx_mock.head(url__regex=r"https://lbiiif\.riksarkivet\.se/.*").mock(return_value=httpx.Response(503))
+    """Only 403 means "restricted" — never infer a denial from some other status."""
+    respx_mock.head(url__regex=r"https://lbiiif\.riksarkivet\.se/.*").mock(return_value=httpx.Response(500))
 
     http = HTTPClient()
     try:

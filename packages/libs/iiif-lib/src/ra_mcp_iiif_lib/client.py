@@ -20,8 +20,8 @@ _tracer = get_tracer("ra_mcp.iiif_client")
 _meter = get_meter("ra_mcp.iiif_client")
 _probe_counter = _meter.create_counter("ra_mcp.iiif.manifest_probes", unit="{probe}", description="IIIF manifest access probes by verdict")
 
-#: Maps a manifest response status to an access verdict. Anything absent from this
-#: table (including 503, which Riksarkivet does not document) falls through to
+#: Maps a manifest response status to an access verdict. These four are the ones
+#: Riksarkivet documents for the Presentation API; anything else falls through to
 #: UNKNOWN so the caller fails open rather than hiding material it cannot classify.
 _STATUS_VERDICTS = {
     200: ManifestAccess.OK,
@@ -175,10 +175,9 @@ class IIIFClient:
         thumbnails or repeat views follow.
 
         A verdict of UNKNOWN means the probe failed to classify, not that access was
-        denied — callers must fail open on it. Two reasons that matters here: 503 is not
-        in Riksarkivet's documented status table at all, and material under the age
-        cutoff is viewable to a *logged-in* browser while this server-side probe carries
-        no session cookie and would see a denial.
+        denied — callers must fail open on it. That matters most for material under the
+        age cutoff: it is viewable to a *logged-in* browser, while this server-side
+        probe carries no session cookie and so cannot see what the user would see.
         """
         cached = _probe_cache.get(manifest_id)
         if cached is not None:

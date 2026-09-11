@@ -45,10 +45,9 @@ async def client():
         pytest.param(403, ManifestAccess.RESTRICTED, id="no-rights-marking"),
         pytest.param(404, ManifestAccess.MISSING, id="missing"),
         pytest.param(429, ManifestAccess.RATE_LIMITED, id="rate-limited"),
-        pytest.param(500, ManifestAccess.UNKNOWN, id="server-error"),
-        # 503 appears nowhere in Riksarkivet's documented status table, so it must not
-        # be read as a rights denial — failing open is the safe reading.
-        pytest.param(503, ManifestAccess.UNKNOWN, id="undocumented-503"),
+        # Riksarkivet documents 400/403/404/429 here; anything else must not be read
+        # as a rights denial — failing open is the safe reading.
+        pytest.param(500, ManifestAccess.UNKNOWN, id="undocumented-status"),
     ],
 )
 @respx.mock
@@ -78,7 +77,7 @@ async def test_probe_manifest_caches_verdict(respx_mock, client):
 @respx.mock
 async def test_probe_manifest_does_not_cache_unknown(respx_mock, client):
     """An inconclusive probe is usually transient — caching it would strand a volume."""
-    route = respx_mock.head(MANIFEST_URL).mock(return_value=httpx.Response(503))
+    route = respx_mock.head(MANIFEST_URL).mock(return_value=httpx.Response(500))
 
     await client.probe_manifest(MANIFEST_ID)
     await client.probe_manifest(MANIFEST_ID)

@@ -637,18 +637,20 @@ async def test_head_returns_status_code(respx_mock, status):
         await client.aclose()
 
 
+@pytest.mark.parametrize("status", [pytest.param(429, id="rate-limited"), pytest.param(503, id="unavailable")])
 @respx.mock
-async def test_head_does_not_retry_retryable_status(respx_mock):
-    """503 is in _RETRYABLE_STATUS_CODES, but a probe wants the answer, not a retry.
+async def test_head_does_not_retry_retryable_status(respx_mock, status):
+    """A probe wants the answer, not a retry — even for a _RETRYABLE_STATUS_CODES entry.
 
-    Going through _execute_with_retry would turn one probe into three requests plus
-    backoff on exactly the statuses this method exists to observe.
+    429 is the case that bites: it is a verdict a caller reports as-is, yet going
+    through _execute_with_retry would spend three requests plus backoff to arrive at
+    what the first response already said.
     """
-    route = respx_mock.head("https://api.example.com/down").mock(return_value=httpx.Response(503))
+    route = respx_mock.head("https://api.example.com/down").mock(return_value=httpx.Response(status))
 
     client = HTTPClient()
     try:
-        assert await client.head("https://api.example.com/down") == 503
+        assert await client.head("https://api.example.com/down") == status
     finally:
         await client.aclose()
 
