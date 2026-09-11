@@ -335,6 +335,7 @@ $effect(() => {
       highlightTermColor={data.highlightTermColor}
       documentInfo={data.documentInfo}
       bildvisningUrl={currentBildvisningUrl}
+      fallbackUrl={data.fallbackUrl}
       {pageMatchCounts}
       {globalTotalMatches}
       {globalSearchLoading}

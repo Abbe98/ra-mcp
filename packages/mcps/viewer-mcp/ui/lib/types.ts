@@ -45,6 +45,10 @@ export interface ViewerData {
   highlightTerm: string;
   highlightTermColor: string;
   goToPage: number; // -1 = no nav request, 0+ = jump to this page index
+  /** ManifestAccess verdict for this document ("ok" | "restricted" | "unknown" | ...). */
+  access: string;
+  /** Bildvisning URL to offer when Riksarkivet won't serve the images via the API. */
+  fallbackUrl: string;
 }
 
 export interface TooltipState {

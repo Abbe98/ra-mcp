@@ -657,3 +657,118 @@ def test_viewer_resource_domains_ignores_blank_env_entries(monkeypatch):
     domains = _viewer_resource_domains()
     assert "https://iiif.example.org" in domains
     assert "" not in domains
+
+
+# ── access control ────────────────────────────────────────────────────
+
+
+def _browse_result_with(oai_metadata) -> BrowseResult:
+    """A one-page BrowseResult carrying the given OAI metadata."""
+    return BrowseResult(
+        contexts=[
+            PageContext(
+                page_number=7,
+                page_id="7",
+                reference_code="SE/SPF/1/ES/2/F 1 HA/233",
+                full_text="",
+                alto_url="https://sok.riksarkivet.se/dokument/alto/ES00/ES000322/ES000322_00007.xml",
+                image_url="https://lbiiif.riksarkivet.se/arkis!ES000322_00007/full/max/0/default.jpg",
+                bildvisning_url="https://sok.riksarkivet.se/bildvisning/ES000322_00007",
+            ),
+        ],
+        reference_code="SE/SPF/1/ES/2/F 1 HA/233",
+        pages_requested="7",
+        manifest_id="ES000322",
+        oai_metadata=oai_metadata,
+    )
+
+
+async def test_view_document_refuses_material_without_rights_marking(alto_text_layer):
+    """No manifest dao means the API will not serve the images — say so, don't open."""
+    from ra_mcp_oai_pmh_lib import OAIPMHMetadata
+
+    restricted = OAIPMHMetadata(
+        identifier="SE/SPF/1/ES/2/F 1 HA/233",
+        nad_link="https://sok.riksarkivet.se/bildvisning/ES000322?partner=ape",
+    )
+
+    with patch("ra_mcp_viewer_mcp.resolve.BrowseOperations") as mock_browse_cls:
+        mock_browse = AsyncMock()
+        mock_browse.browse_document.return_value = _browse_result_with(restricted)
+        mock_browse_cls.return_value = mock_browse
+
+        async with Client(mcp) as client:
+            result = await client.call_tool(
+                "view_document",
+                {"reference_code": "SE/SPF/1/ES/2/F 1 HA/233", "pages": "7"},
+            )
+
+    text = result.content[0].text
+    assert "not marked with an open licence" in text
+    assert "logging in" in text
+    # The fallback link is the deliverable — without it the message is just a refusal.
+    assert "https://sok.riksarkivet.se/bildvisning/ES000322?partner=ape" in text
+    assert not result.structured_content
+
+
+async def test_view_document_opens_rights_marked_material(alto_text_layer):
+    from ra_mcp_oai_pmh_lib import OAIPMHMetadata
+
+    openly_licensed = OAIPMHMetadata(
+        identifier="SE/RA/310187/1",
+        nad_link="https://sok.riksarkivet.se/bildvisning/R0001203?partner=ape",
+        iiif_manifest="https://lbiiif.riksarkivet.se/arkis!R0001203/manifest",
+    )
+
+    with patch("ra_mcp_viewer_mcp.resolve.BrowseOperations") as mock_browse_cls:
+        mock_browse = AsyncMock()
+        mock_browse.browse_document.return_value = _browse_result_with(openly_licensed)
+        mock_browse_cls.return_value = mock_browse
+
+        async with Client(mcp) as client:
+            result = await client.call_tool(
+                "view_document",
+                {"reference_code": "SE/RA/310187/1", "pages": "7"},
+            )
+
+    assert not result.is_error
+    assert result.structured_content["access"] == "ok"
+
+
+async def test_view_document_opens_when_metadata_is_silent(mock_fetchers):
+    """A record with no OAI metadata is unclassifiable — fail open and render."""
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "view_document",
+            {"reference_code": "SE/RA/310187/1", "pages": "7"},
+        )
+
+    assert not result.is_error
+    assert result.structured_content["access"] == "unknown"
+
+
+async def test_viewer_navigate_keeps_current_view_on_restricted(mock_fetchers):
+    """Navigating into restricted material must not wipe the pages already open."""
+    from ra_mcp_oai_pmh_lib import OAIPMHMetadata
+
+    async with Client(mcp) as client:
+        opened = await client.call_tool("view_document", {"reference_code": "SE/RA/310187/1", "pages": "7"})
+        view_id = opened.structured_content["view_id"]
+
+        restricted = OAIPMHMetadata(
+            identifier="SE/SPF/1/ES/2/F 1 HA/233",
+            nad_link="https://sok.riksarkivet.se/bildvisning/ES000322?partner=ape",
+        )
+        mock_fetchers["browse"].browse_document.return_value = _browse_result_with(restricted)
+
+        result = await client.call_tool(
+            "viewer_navigate",
+            {"reference_code": "SE/SPF/1/ES/2/F 1 HA/233", "pages": "7", "view_id": view_id},
+        )
+
+        assert "not marked with an open licence" in result.content[0].text
+
+        state = await client.call_tool("get_viewer_state", {"view_id": view_id})
+
+    # Still showing the document that was open before the refused navigation.
+    assert state.structured_content["reference_code"] == "SE/RA/310187/1"

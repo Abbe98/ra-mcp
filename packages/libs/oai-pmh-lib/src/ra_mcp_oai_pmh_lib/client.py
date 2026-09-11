@@ -74,10 +74,29 @@ class OAIPMHClient:
                 return None
 
     def manifest_id_from_metadata(self, metadata: OAIPMHMetadata | None) -> str | None:
-        """Extract manifest ID from already-fetched metadata (no HTTP call)."""
-        if metadata and metadata.nad_link:
+        """Extract manifest ID from already-fetched metadata (no HTTP call).
+
+        Prefers the MANIFEST dao, which Riksarkivet emits *only* for rights-marked
+        material ("länk till IIIF-manifest finns med endast om bilden har en explicit
+        rättighetsmärkning"). Falling back to the bildvisning link is what lets
+        restricted material still yield a manifest id — see
+        :attr:`OAIPMHMetadata.is_openly_licensed` for telling the two apart.
+        """
+        if not metadata:
+            return None
+        if metadata.iiif_manifest:
+            return self._extract_manifest_id_from_manifest_url(metadata.iiif_manifest)
+        if metadata.nad_link:
             return self._extract_manifest_id_from_nad_link(metadata.nad_link)
         return None
+
+    @staticmethod
+    def _extract_manifest_id_from_manifest_url(manifest_url: str) -> str:
+        """Extract the manifest id from a manifest URL (``…/arkis!C0002788/manifest``)."""
+        segments = manifest_url.rstrip("/").split("/")
+        if len(segments) >= 2 and segments[-1] == "manifest":
+            return segments[-2].removeprefix("arkis!")
+        return segments[-1].removeprefix("arkis!") if segments else ""
 
     def _extract_manifest_id_from_nad_link(self, nad_link_url: str) -> str:
         """Extract Manifest ID from NAD link URL."""
@@ -148,8 +167,14 @@ class OAIPMHClient:
     def _dao_href(self, ead: ET.Element, role: str) -> str | None:
         """Extract xlink:href from a <dao> with the given xlink:role.
 
-        Falls back to the first <dao> when *role* is ``"TEXT"`` and no
-        explicit TEXT dao exists.
+        Riksarkivet's APE EAD emits ``TEXT`` (the bildvisning page), ``IMAGE`` (a
+        direct IIIF image URL), ``MANIFEST`` (the IIIF manifest) and ``SERVICE``
+        (the IIIF image service). Only MANIFEST and IMAGE are withheld for material
+        that lacks rights marking; TEXT survives, which is why its presence alone
+        says nothing about access.
+
+        Falls back to the first <dao> when *role* is ``"TEXT"`` and no explicit
+        TEXT dao exists.
         """
         xlink_role = f"{{{_XLINK_NS}}}role"
         xlink_href = f"{{{_XLINK_NS}}}href"

@@ -55,3 +55,24 @@ def _format_page_range(page_numbers: list[int]) -> str:
             start = prev = n
     ranges.append(f"{start}-{prev}" if start != prev else str(start))
     return f"pages {', '.join(ranges)}"
+
+
+def restricted_message(fallback_url: str, label: str = "") -> str:
+    """Explain that Riksarkivet will not serve this material's images via the API.
+
+    Deliberately worded as "not openly licensed" rather than "unavailable": images
+    younger than the open-access cutoff are still viewable to someone logged in to
+    Riksarkivet's search service, so the link is an action the user can take, not a
+    consolation. Pointing them at bildvisning is the whole point of the message.
+    """
+    what = f"{label} " if label else ""
+    lines = [
+        f"Riksarkivet does not serve {what}images for this material through the API — "
+        "it is not marked with an open licence (material is served openly only when it is "
+        "free of personal-data and secrecy restrictions and old enough).",
+        "",
+        "It may still be viewable in a browser after logging in to Riksarkivet's search service.",
+    ]
+    if fallback_url:
+        lines += ["", f"Open it in the Riksarkivet viewer: {fallback_url}"]
+    return "\n".join(lines)

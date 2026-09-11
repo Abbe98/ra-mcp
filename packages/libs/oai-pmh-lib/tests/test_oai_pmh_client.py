@@ -114,3 +114,63 @@ async def test_extract_manifest_id(respx_mock, oai_pmh_xml):
         await http.aclose()
 
     assert result == "R0001203"
+
+
+# ---------------------------------------------------------------------------
+# Rights signal
+# ---------------------------------------------------------------------------
+
+
+@respx.mock(assert_all_called=False)
+async def test_openly_licensed_record_exposes_manifest(respx_mock, oai_pmh_xml):
+    respx_mock.get(OAI_BASE_URL).mock(return_value=httpx.Response(200, content=oai_pmh_xml))
+
+    http = HTTPClient()
+    client = OAIPMHClient(http)
+    try:
+        result = await client.get_metadata(IDENTIFIER)
+    finally:
+        await http.aclose()
+
+    assert result is not None
+    assert result.is_openly_licensed is True
+
+
+@respx.mock(assert_all_called=False)
+async def test_restricted_record_keeps_viewer_link_but_no_manifest(respx_mock, oai_pmh_xml_restricted):
+    """The whole point of the signal: restricted material still looks digitised.
+
+    It keeps its bildvisning link, so a viewer that derives image URLs from that alone
+    cannot tell it apart from open material — only the missing manifest dao can.
+    """
+    respx_mock.get(OAI_BASE_URL).mock(return_value=httpx.Response(200, content=oai_pmh_xml_restricted))
+
+    http = HTTPClient()
+    client = OAIPMHClient(http)
+    try:
+        result = await client.get_metadata(IDENTIFIER)
+    finally:
+        await http.aclose()
+
+    assert result is not None
+    assert result.nad_link == "https://sok.riksarkivet.se/bildvisning/ES000322?partner=ape"
+    assert result.iiif_manifest is None
+    assert result.is_openly_licensed is False
+    # Still resolvable to a manifest id — which is exactly how restricted material
+    # ended up being handed to the viewer as if it were viewable.
+    assert client.manifest_id_from_metadata(result) == "ES000322"
+
+
+def test_is_openly_licensed_none_when_not_digitised():
+    """No digital objects at all is a different question from "restricted"."""
+    assert OAIPMHMetadata(identifier=IDENTIFIER).is_openly_licensed is None
+
+
+def test_manifest_id_prefers_manifest_dao():
+    metadata = OAIPMHMetadata(
+        identifier=IDENTIFIER,
+        nad_link="https://sok.riksarkivet.se/bildvisning/OTHER123?partner=ape",
+        iiif_manifest="https://lbiiif.riksarkivet.se/arkis!R0001203/manifest",
+    )
+
+    assert OAIPMHClient(HTTPClient()).manifest_id_from_metadata(metadata) == "R0001203"

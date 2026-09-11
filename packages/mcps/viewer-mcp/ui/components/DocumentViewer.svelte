@@ -30,6 +30,8 @@ interface Props {
   highlightTermColor?: string;
   documentInfo?: string;
   bildvisningUrl?: string;
+  /** Document-level bildvisning link, used when a page image can't be loaded. */
+  fallbackUrl?: string;
   pageMatchCounts?: Map<number, number>;
   globalTotalMatches?: number;
   globalSearchLoading?: boolean;
@@ -56,6 +58,7 @@ let {
   highlightTermColor = HIGHLIGHT_DEFAULTS.color,
   documentInfo = "",
   bildvisningUrl = "",
+  fallbackUrl = "",
   pageMatchCounts,
   globalTotalMatches = 0,
   globalSearchLoading = false,
@@ -65,6 +68,10 @@ let {
 }: Props = $props();
 
 let showNavButtons = $derived(!showThumbnails || !hasThumbnails);
+
+// Where to send the user when the scan won't load. Prefer this page's own bildvisning
+// link over the document-level one so they land on the page they were looking at.
+let imageErrorLink = $derived(bildvisningUrl || fallbackUrl);
 
 // ---------------------------------------------------------------------------
 // State
@@ -408,7 +415,13 @@ onDestroy(() => {
       </div>
     {:else if imageError}
       <div class="canvas-status canvas-status--error" role="alert">
-        <span>Couldn't load this page's image.</span>
+        <div class="canvas-error-box">
+          <span>Couldn't load this page's image.</span>
+          {#if imageErrorLink}
+            <span class="canvas-error-hint">It may require logging in at Riksarkivet.</span>
+            <a class="canvas-error-link" href={imageErrorLink} target="_blank" rel="noopener">Open in Riksarkivet viewer</a>
+          {/if}
+        </div>
       </div>
     {/if}
     <div class="top-left-info">
@@ -557,13 +570,36 @@ onDestroy(() => {
   to { transform: rotate(360deg); }
 }
 
-.canvas-status--error span {
+.canvas-error-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 22rem;
+  text-align: center;
   font-size: 0.85rem;
   color: var(--color-text-danger, #b91c1c);
   background: var(--color-background-primary, light-dark(#ffffff, #2a2620));
-  padding: 0.5rem 0.9rem;
+  padding: 0.75rem 1rem;
   border: 1px solid var(--color-border-danger, light-dark(#fca5a5, #7f1d1d));
   border-radius: var(--border-radius-md, 6px);
+  /* The parent sets pointer-events: none so panning still works through the overlay;
+     re-enable it here or the fallback link can't be clicked. */
+  pointer-events: auto;
+}
+
+.canvas-error-hint {
+  color: var(--color-text-secondary, light-dark(#6b6558, #a8a294));
+}
+
+.canvas-error-link {
+  color: var(--color-accent, #2563eb);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.canvas-error-link:hover {
+  text-decoration: underline;
 }
 
 .canvas-container.panel-open {

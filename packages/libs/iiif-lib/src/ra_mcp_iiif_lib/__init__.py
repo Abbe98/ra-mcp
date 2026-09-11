@@ -3,7 +3,7 @@
 __version__ = "0.3.0"
 
 from .client import IIIFClient
-from .models import IIIFCanvas, IIIFCollection, IIIFManifest, IIIFManifestDetail
+from .models import IIIFCanvas, IIIFCollection, IIIFManifest, IIIFManifestDetail, ManifestAccess
 
 
-__all__ = ["IIIFCanvas", "IIIFClient", "IIIFCollection", "IIIFManifest", "IIIFManifestDetail"]
+__all__ = ["IIIFCanvas", "IIIFClient", "IIIFCollection", "IIIFManifest", "IIIFManifestDetail", "ManifestAccess"]

@@ -101,6 +101,16 @@ def iiif_image_url(manifest_id: str, page_number: str) -> str | None:
         return None
 
 
+def bildvisning_document_url(manifest_id: str) -> str:
+    """Bildvisning URL for a whole volume (no page component).
+
+    Used as the fallback link when Riksarkivet will not serve a volume's images
+    through the IIIF API: the bildvisning page is reachable in a browser, where the
+    user can log in if the material is merely age-restricted rather than closed.
+    """
+    return f"{BILDVISNING_BASE_URL}/{remove_arkis_prefix(manifest_id)}"
+
+
 def bildvisning_url(manifest_id: str, page_number: str, search_term: str | None = None) -> str | None:
     """Generate bildvisning URL with optional search highlighting.
 

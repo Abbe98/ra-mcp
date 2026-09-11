@@ -417,6 +417,53 @@ class HTTPClient:
                 self._request_counter.add(1, metric_attrs)
                 self._duration_histogram.record(time.perf_counter() - start_time, metric_attrs)
 
+    async def head(self, url: str, timeout: float = 5.0, headers: dict[str, str] | None = None) -> int | None:
+        """Issue a HEAD request and return the response status code.
+
+        Used to probe whether a resource is reachable without transferring a body
+        (e.g. a IIIF manifest, to learn whether the material is rights-marked before
+        opening a viewer on it).
+
+        Deliberately bypasses ``_execute_with_retry``: the statuses this probe exists
+        to detect are verdicts, not transient faults. A 403 ("saknar
+        rättighetsmärkning") never becomes a 200 on retry, and 503 sits in
+        ``_RETRYABLE_STATUS_CODES``, so going through the retry path would turn one
+        probe into three requests plus backoff on exactly the answers we care about.
+
+        Args:
+            url: URL to probe.
+            timeout: Request timeout in seconds.
+            headers: Additional headers.
+
+        Returns:
+            The HTTP status code, or None when the request never produced a response
+            (timeout, connection error). Callers treat None as "unknown", not "denied".
+        """
+        logger.debug("HEAD: %s", url)
+
+        span_attrs = {"http.request.method": "HEAD", "url.full": url}
+        metric_attrs = {"http.request.method": "HEAD", "server.address": urlparse(url).hostname or ""}
+
+        with self._tracer.start_as_current_span("HTTP HEAD", kind=SpanKind.CLIENT, attributes=span_attrs) as span:
+            start_time = time.perf_counter()
+            try:
+                response = await self._client.request("HEAD", url, headers=headers, timeout=timeout)
+                duration = time.perf_counter() - start_time
+                span.set_attribute("http.response.status_code", response.status_code)
+                logger.info("HEAD %s - %.3fs - %d", url, duration, response.status_code)
+                return response.status_code
+            except Exception as e:
+                duration = time.perf_counter() - start_time
+                error_type = "TimeoutError" if isinstance(e, httpx.TimeoutException) else type(e).__name__
+                logger.warning("HEAD %s - %.3fs - ERROR: %s", url, duration, e)
+                span.set_status(StatusCode.ERROR, f"{error_type}: {e}")
+                record_span_exception(logger, e)
+                self._error_counter.add(1, {**metric_attrs, "error.type": error_type})
+                return None
+            finally:
+                self._request_counter.add(1, metric_attrs)
+                self._duration_histogram.record(time.perf_counter() - start_time, metric_attrs)
+
     async def aclose(self) -> None:
         """Close the underlying httpx client."""
         await self._client.aclose()

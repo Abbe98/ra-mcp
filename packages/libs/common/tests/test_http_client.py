@@ -610,3 +610,58 @@ async def test_get_content_returns_none_on_generic_exception(respx_mock):
         await client.aclose()
 
     assert result is None
+
+
+# ---------------------------------------------------------------------------
+# HEAD probes
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        pytest.param(200, id="ok"),
+        pytest.param(403, id="forbidden"),
+        pytest.param(404, id="not-found"),
+        pytest.param(429, id="rate-limited"),
+    ],
+)
+@respx.mock
+async def test_head_returns_status_code(respx_mock, status):
+    respx_mock.head("https://api.example.com/probe").mock(return_value=httpx.Response(status))
+
+    client = HTTPClient()
+    try:
+        assert await client.head("https://api.example.com/probe") == status
+    finally:
+        await client.aclose()
+
+
+@respx.mock
+async def test_head_does_not_retry_retryable_status(respx_mock):
+    """503 is in _RETRYABLE_STATUS_CODES, but a probe wants the answer, not a retry.
+
+    Going through _execute_with_retry would turn one probe into three requests plus
+    backoff on exactly the statuses this method exists to observe.
+    """
+    route = respx_mock.head("https://api.example.com/down").mock(return_value=httpx.Response(503))
+
+    client = HTTPClient()
+    try:
+        assert await client.head("https://api.example.com/down") == 503
+    finally:
+        await client.aclose()
+
+    assert route.call_count == 1
+
+
+@respx.mock
+async def test_head_returns_none_on_transport_error(respx_mock):
+    """No response means "unknown", which callers must not read as "denied"."""
+    respx_mock.head("https://api.example.com/gone").mock(side_effect=httpx.ConnectError("refused"))
+
+    client = HTTPClient()
+    try:
+        assert await client.head("https://api.example.com/gone") is None
+    finally:
+        await client.aclose()

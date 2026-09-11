@@ -1,10 +1,11 @@
 from pydantic import BaseModel
 
+from ra_mcp_iiif_lib import ManifestAccess
 from ra_mcp_xml.models import TextLayer, TextLine  # Single source of truth
 
 
 # Re-export for convenience
-__all__ = ["ResolvedDocument", "TextLayer", "TextLine", "ViewerState"]
+__all__ = ["ManifestAccess", "ResolvedDocument", "TextLayer", "TextLine", "ViewerState"]
 
 
 class ResolvedDocument(BaseModel):
@@ -15,6 +16,12 @@ class ResolvedDocument(BaseModel):
     page_numbers: list[int]
     bildvisning_urls: list[str]
     document_info: str  # markdown-formatted metadata
+    #: Whether Riksarkivet serves these images openly. Rights marking applies to the
+    #: whole volume, so this is one verdict per document rather than one per page.
+    access: ManifestAccess = ManifestAccess.UNKNOWN
+    #: Where to send the user when the images cannot be served via the API — the
+    #: bildvisning page, which they can open (and log in to) in a browser.
+    fallback_url: str = ""
 
 
 class ViewerState(BaseModel):
@@ -31,3 +38,5 @@ class ViewerState(BaseModel):
     document_info: str = ""  # markdown-formatted document metadata
     go_to_page: int = -1  # -1 = no navigation request, 0+ = jump to this page index
     request_fullscreen: bool = False
+    access: str = ManifestAccess.UNKNOWN.value  # ManifestAccess verdict for this document
+    fallback_url: str = ""  # bildvisning URL to offer when images can't be served

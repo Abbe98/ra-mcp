@@ -57,10 +57,38 @@ Viewer UI calls load_page / load_thumbnails / search_all_pages / get_viewer_stat
 
 The HTML viewer is built into `src/ra_mcp_viewer_mcp/dist/mcp-app.html` and served as the `ui://document-viewer/mcp-app.html` resource.
 
+## Access-restricted material
+
+Riksarkivet serves images through the IIIF APIs only when the material is free of
+personal-data and secrecy restrictions, rights-marked with an open licence
+(PDM/CC-BY/CC0), and old enough. Anything else answers **403** — "resursen saknar
+rättighetsmärkning" — on both the Presentation and Image APIs.
+
+Rights marking is a property of the resource, not of an individual scan, so the viewer
+checks **the manifest**, once per volume, rather than probing each page image:
+
+| Tool | How access is determined | Extra requests |
+|------|--------------------------|----------------|
+| `view_document` | the `MANIFEST` dao in the OAI-PMH record, which Riksarkivet emits only for rights-marked material — and which browse already fetched | none |
+| `view_manifest` | the status of the manifest fetch it already performs | none |
+| `view_bild` | `HEAD` on the manifest, once per distinct manifest id | 1 per volume |
+| `view_document_urls` | `HEAD` on the manifests behind any `lbiiif` URLs; other hosts are not classified | 0–1 |
+
+When the verdict is `restricted`, the tool does **not** open a viewer on images that
+cannot render. It returns the reason plus a bildvisning link — material under the
+open-access age cutoff is still viewable to someone logged in to Riksarkivet's search
+service, so the link is an action the user can take.
+
+Any other outcome — a timeout, or a status outside the documented set (**503 is not in
+Riksarkivet's status table at all**) — is `unknown`, and the viewer **fails open** and
+renders. A server-side probe carries no session cookie, so it can see a denial where
+the user's own logged-in browser would succeed; a probe must never hide a page that
+would have loaded.
+
 ## Components
 
 - **tools.py**: Tool and resource registrations (all `view_*`, `viewer_*`, and app-visible tools, plus the UI resource)
-- **resolve.py**: Resolves reference codes, IIIF manifests, and `bild_id`s into image/text-layer URLs; validates URL pairs
+- **resolve.py**: Resolves reference codes, IIIF manifests, and `bild_id`s into image/text-layer URLs; validates URL pairs; determines access (see above)
 - **fetchers.py**: Async functions for fetching page data, parsing text layers, and building thumbnail data URLs
 - **formatter.py**: Builds the text summaries and `ToolResult` helpers returned to the model
 - **models.py**: `ViewerState` and related data models

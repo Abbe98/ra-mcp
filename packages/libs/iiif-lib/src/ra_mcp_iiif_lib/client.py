@@ -3,16 +3,69 @@ IIIF client for Riksarkivet.
 """
 
 import logging
+import time
+from collections import OrderedDict
+
+import httpx
 
 from ra_mcp_common.http_client import HTTPClient
-from ra_mcp_common.telemetry import get_tracer
-from ra_mcp_iiif_lib.config import COLLECTION_API_BASE_URL
-from ra_mcp_iiif_lib.models import IIIFCanvas, IIIFCollection, IIIFManifest, IIIFManifestDetail
+from ra_mcp_common.telemetry import get_meter, get_tracer
+from ra_mcp_iiif_lib.config import COLLECTION_API_BASE_URL, IIIF_MANIFEST_API_BASE_URL
+from ra_mcp_iiif_lib.models import IIIFCanvas, IIIFCollection, IIIFManifest, IIIFManifestDetail, ManifestAccess
 
 
 logger = logging.getLogger("ra_mcp.iiif_client")
 
 _tracer = get_tracer("ra_mcp.iiif_client")
+_meter = get_meter("ra_mcp.iiif_client")
+_probe_counter = _meter.create_counter("ra_mcp.iiif.manifest_probes", unit="{probe}", description="IIIF manifest access probes by verdict")
+
+#: Maps a manifest response status to an access verdict. Anything absent from this
+#: table (including 503, which Riksarkivet does not document) falls through to
+#: UNKNOWN so the caller fails open rather than hiding material it cannot classify.
+_STATUS_VERDICTS = {
+    200: ManifestAccess.OK,
+    403: ManifestAccess.RESTRICTED,
+    404: ManifestAccess.MISSING,
+    429: ManifestAccess.RATE_LIMITED,
+}
+
+
+class _TTLCache:
+    """Tiny TTL + LRU cache for manifest access verdicts.
+
+    Rights marking changes on archival timescales, so a short in-process TTL is
+    plenty; the point is to collapse the per-page and per-thumbnail probes of a
+    single viewing session into one request.
+    """
+
+    def __init__(self, max_entries: int = 256, ttl: float = 900.0):
+        self._max_entries = max_entries
+        self._ttl = ttl
+        self._entries: OrderedDict[str, tuple[ManifestAccess, float]] = OrderedDict()
+
+    def get(self, key: str) -> ManifestAccess | None:
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        value, expires_at = entry
+        if time.monotonic() >= expires_at:
+            del self._entries[key]
+            return None
+        self._entries.move_to_end(key)
+        return value
+
+    def put(self, key: str, value: ManifestAccess) -> None:
+        self._entries[key] = (value, time.monotonic() + self._ttl)
+        self._entries.move_to_end(key)
+        while len(self._entries) > self._max_entries:
+            self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+
+_probe_cache = _TTLCache()
 
 
 class IIIFClient:
@@ -33,7 +86,7 @@ class IIIFClient:
         """
         with _tracer.start_as_current_span("IIIFClient.get_collection", attributes={"iiif.pid": pid}) as span:
             url = f"{COLLECTION_API_BASE_URL}/{pid}"
-            data = await self._fetch_json(url, timeout)
+            data, _ = await self._fetch_json(url, timeout)
             if not data:
                 span.set_attribute("iiif.result", "not_found")
                 return None
@@ -72,20 +125,79 @@ class IIIFClient:
         Returns:
             Parsed manifest with canvases, or None on fetch failure.
         """
+        manifest, _ = await self.fetch_manifest_with_access(manifest_url, timeout)
+        return manifest
+
+    async def fetch_manifest_with_access(self, manifest_url: str, timeout: int = 30) -> tuple[IIIFManifestDetail | None, ManifestAccess]:
+        """Fetch a manifest and report why it failed when it did.
+
+        Same work as :meth:`fetch_manifest` — no extra request — but the response
+        status is mapped to a :class:`ManifestAccess` verdict so a caller can say
+        "this material is not openly licensed" instead of "no pages found".
+
+        Returns:
+            ``(manifest, access)``. The manifest is None unless access is OK.
+        """
         with _tracer.start_as_current_span("IIIFClient.fetch_manifest", attributes={"iiif.manifest_url": manifest_url}) as span:
-            data = await self._fetch_json(manifest_url, timeout)
+            data, status = await self._fetch_json(manifest_url, timeout)
             if not data:
+                access = _STATUS_VERDICTS.get(status or -1, ManifestAccess.UNKNOWN)
                 span.set_attribute("iiif.result", "not_found")
-                return None
+                span.set_attribute("iiif.access", access.value)
+                _probe_counter.add(1, {"iiif.access": access.value, "iiif.probe": "fetch"})
+                return None, access
 
             canvases = self._parse_canvases(data.get("items", []))
             span.set_attribute("iiif.canvases_found", len(canvases))
+            span.set_attribute("iiif.access", ManifestAccess.OK.value)
+            _probe_counter.add(1, {"iiif.access": ManifestAccess.OK.value, "iiif.probe": "fetch"})
 
-            return IIIFManifestDetail(
-                id=data.get("id", manifest_url),
-                label=self._extract_iiif_label(data.get("label")),
-                canvases=canvases,
+            return (
+                IIIFManifestDetail(
+                    id=data.get("id", manifest_url),
+                    label=self._extract_iiif_label(data.get("label")),
+                    canvases=canvases,
+                ),
+                ManifestAccess.OK,
             )
+
+    @staticmethod
+    def manifest_url(manifest_id: str) -> str:
+        """Build the manifest URL for a manifest identifier (``arkis!`` prefix optional)."""
+        return f"{IIIF_MANIFEST_API_BASE_URL}{manifest_id.removeprefix('arkis!')}/manifest"
+
+    async def probe_manifest(self, manifest_id: str, timeout: float = 5.0) -> ManifestAccess:
+        """Check whether a volume's images can be served to an unauthenticated client.
+
+        Rights marking is a property of the resource, not of an individual scan, so one
+        HEAD against the manifest answers for every page of the volume. Results are
+        cached per manifest id, so a document is probed once no matter how many pages,
+        thumbnails or repeat views follow.
+
+        A verdict of UNKNOWN means the probe failed to classify, not that access was
+        denied — callers must fail open on it. Two reasons that matters here: 503 is not
+        in Riksarkivet's documented status table at all, and material under the age
+        cutoff is viewable to a *logged-in* browser while this server-side probe carries
+        no session cookie and would see a denial.
+        """
+        cached = _probe_cache.get(manifest_id)
+        if cached is not None:
+            return cached
+
+        url = self.manifest_url(manifest_id)
+        with _tracer.start_as_current_span("IIIFClient.probe_manifest", attributes={"iiif.manifest_id": manifest_id}) as span:
+            status = await self.http_client.head(url, timeout=timeout)
+            access = _STATUS_VERDICTS.get(status if status is not None else -1, ManifestAccess.UNKNOWN)
+            span.set_attribute("iiif.access", access.value)
+            if status is not None:
+                span.set_attribute("http.response.status_code", status)
+            _probe_counter.add(1, {"iiif.access": access.value, "iiif.probe": "head"})
+
+        # Don't cache an inconclusive verdict: it is usually a timeout or a transient
+        # fault, and caching it would keep a whole volume mis-classified for the TTL.
+        if access is not ManifestAccess.UNKNOWN:
+            _probe_cache.put(manifest_id, access)
+        return access
 
     def _parse_canvases(self, items: list[dict]) -> list[IIIFCanvas]:
         """Parse Canvas items from a IIIF manifest items list."""
@@ -170,10 +282,18 @@ class IIIFClient:
 
     # -- HTTP --
 
-    async def _fetch_json(self, url: str, timeout: int) -> dict | None:
-        """Fetch JSON from a URL, returning None on failure."""
+    async def _fetch_json(self, url: str, timeout: int) -> tuple[dict | None, int | None]:
+        """Fetch JSON from a URL, returning ``(data, status)``.
+
+        The status is kept so callers can tell a rights denial (403) apart from an
+        empty or missing resource — collapsing every failure into None made
+        "restricted" indistinguishable from "no pages found".
+        """
         try:
-            return await self.http_client.get_json(url, timeout=timeout)
+            return await self.http_client.get_json(url, timeout=timeout), 200
+        except httpx.HTTPStatusError as e:
+            logger.warning("Failed to fetch IIIF resource from %s: HTTP %d", url, e.response.status_code)
+            return None, e.response.status_code
         except Exception as e:
-            logger.warning("Failed to fetch IIIF collection from %s: %s", url, e)
-            return None
+            logger.warning("Failed to fetch IIIF resource from %s: %s", url, e)
+            return None, None

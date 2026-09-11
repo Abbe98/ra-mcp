@@ -53,12 +53,14 @@ function applyViewerState(sc: Record<string, unknown>) {
   }
 
   const documentInfo = (sc.document_info as string) ?? "";
+  const access = (sc.access as string) ?? "unknown";
+  const fallbackUrl = (sc.fallback_url as string) ?? "";
 
   if (!urlsChanged(imageUrls)) {
     const changed = (viewerData && viewerData.highlightTerm !== highlightTerm)
       || (viewerData && viewerData.goToPage !== goToPage);
     if (changed) {
-      viewerData = { ...viewerData!, highlightTerm, highlightTermColor: HIGHLIGHT_DEFAULTS.color, goToPage };
+      viewerData = { ...viewerData!, highlightTerm, highlightTermColor: HIGHLIGHT_DEFAULTS.color, goToPage, access, fallbackUrl };
     }
     return;
   }
@@ -74,6 +76,8 @@ function applyViewerState(sc: Record<string, unknown>) {
     highlightTerm,
     highlightTermColor: HIGHLIGHT_DEFAULTS.color,
     goToPage,
+    access,
+    fallbackUrl,
   };
 }
 

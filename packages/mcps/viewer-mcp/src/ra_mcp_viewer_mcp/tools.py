@@ -16,9 +16,9 @@ from ra_mcp_browse_lib.url_generator import iiif_resize
 from ra_mcp_common.telemetry import mark_span_error
 from ra_mcp_viewer_mcp import viewer_mcp as mcp
 from ra_mcp_viewer_mcp.fetchers import build_page_data, fetch_and_parse_text_layer
-from ra_mcp_viewer_mcp.formatter import build_summary, error_result, text_result
-from ra_mcp_viewer_mcp.models import ViewerState
-from ra_mcp_viewer_mcp.resolve import bild_resolve_document, browse_resolve_document, manifest_resolve_document, validate_url_pairs
+from ra_mcp_viewer_mcp.formatter import build_summary, error_result, restricted_message, text_result
+from ra_mcp_viewer_mcp.models import ManifestAccess, ViewerState
+from ra_mcp_viewer_mcp.resolve import bild_resolve_document, browse_resolve_document, manifest_resolve_document, probe_image_urls, validate_url_pairs
 from ra_mcp_viewer_mcp.state import put_state, read_and_consume, resolve_state
 
 
@@ -99,6 +99,13 @@ async def view_document(
         mark_span_error(f"Error resolving document: {e}")
         return error_result(f"Error resolving document: {e}")
 
+    if resolved.access is ManifestAccess.RESTRICTED:
+        # Opening a viewer on images the API will refuse gives the user a broken canvas
+        # and tells the model nothing. Hand back the reason and the link instead.
+        logger.info("view_document: %s is not openly licensed, not opening viewer", reference_code)
+        mark_span_error("restricted", error_type="restricted")
+        return error_result(restricted_message(resolved.fallback_url, reference_code))
+
     has_ui = ctx.client_supports_extension(UI_EXTENSION_ID)
     summary = build_summary(
         len(resolved.image_urls),
@@ -118,6 +125,8 @@ async def view_document(
         document_info=resolved.document_info,
         highlight_term=highlight_term or "",
         reference_code=reference_code,
+        access=resolved.access.value,
+        fallback_url=resolved.fallback_url,
     )
     sc = await put_state(state)
 
@@ -158,6 +167,14 @@ async def view_document_urls(
         mark_span_error(err, error_type="validation")
         return error_result(err)
 
+    # Raw URLs carry no metadata, so classify via the manifests behind any
+    # Riksarkivet-hosted images. Other hosts come back UNKNOWN and render as before.
+    access, fallback_url = await probe_image_urls(image_urls)
+    if access is ManifestAccess.RESTRICTED:
+        logger.info("view_document_urls: images are not openly licensed, not opening viewer")
+        mark_span_error("restricted", error_type="restricted")
+        return error_result(restricted_message(fallback_url))
+
     page_numbers = list(range(1, len(image_urls) + 1))
 
     view_id = str(uuid4())
@@ -169,6 +186,8 @@ async def view_document_urls(
         document_info=document_info or "",
         highlight_term=highlight_term or "",
         reference_code="",
+        access=access.value,
+        fallback_url=fallback_url,
     )
 
     sc = await put_state(state)
@@ -209,6 +228,10 @@ async def view_manifest(
     """View document pages from a IIIF manifest URL."""
     try:
         resolved = await manifest_resolve_document(manifest_url, max_pages)
+    except PermissionError as e:
+        logger.info("view_manifest: %s is not openly licensed, not opening viewer", manifest_url)
+        mark_span_error("restricted", error_type="restricted")
+        return error_result(restricted_message(str(e)))
     except (ValueError, LookupError) as e:
         mark_span_error(str(e))
         return error_result(str(e))
@@ -234,6 +257,8 @@ async def view_manifest(
         document_info=document_info or resolved.document_info,
         highlight_term=highlight_term or "",
         reference_code="",
+        access=resolved.access.value,
+        fallback_url=resolved.fallback_url,
     )
     sc = await put_state(state)
 
@@ -266,10 +291,15 @@ async def view_bild(
 ) -> ToolResult:
     """View document pages by bild_id."""
     try:
-        resolved = bild_resolve_document(bild_ids, highlight_term)
+        resolved = await bild_resolve_document(bild_ids, highlight_term)
     except ValueError as e:
         mark_span_error(str(e))
         return error_result(str(e))
+
+    if resolved.access is ManifestAccess.RESTRICTED:
+        logger.info("view_bild: %s is not openly licensed, not opening viewer", bild_ids)
+        mark_span_error("restricted", error_type="restricted")
+        return error_result(restricted_message(resolved.fallback_url, ", ".join(bild_ids)))
 
     has_ui = ctx.client_supports_extension(UI_EXTENSION_ID)
     summary = build_summary(
@@ -289,6 +319,8 @@ async def view_bild(
         document_info=resolved.document_info,
         highlight_term=highlight_term or "",
         reference_code="",
+        access=resolved.access.value,
+        fallback_url=resolved.fallback_url,
     )
     sc = await put_state(state)
 
@@ -448,6 +480,13 @@ async def viewer_navigate(
         mark_span_error(f"Error resolving document: {e}")
         return error_result(f"Error resolving document: {e}")
 
+    if resolved.access is ManifestAccess.RESTRICTED:
+        # Leave the current view intact rather than replacing it with pages that
+        # cannot render.
+        logger.info("viewer_navigate: %s is not openly licensed, keeping current view", reference_code)
+        mark_span_error("restricted", error_type="restricted")
+        return error_result(restricted_message(resolved.fallback_url, reference_code))
+
     state.image_urls = resolved.image_urls
     state.text_layer_urls = resolved.text_layer_urls
     state.page_numbers = resolved.page_numbers
@@ -455,6 +494,8 @@ async def viewer_navigate(
     state.document_info = resolved.document_info
     state.highlight_term = highlight_term or ""
     state.reference_code = reference_code
+    state.access = resolved.access.value
+    state.fallback_url = resolved.fallback_url
     await put_state(state)
 
     logger.info("viewer_navigate: %s pages=%s, resolved %d page(s)", reference_code, pages, len(resolved.image_urls))
@@ -500,6 +541,8 @@ async def viewer_navigate_urls(
     state.document_info = ""
     state.highlight_term = highlight_term or ""
     state.reference_code = ""
+    state.access = ManifestAccess.UNKNOWN.value
+    state.fallback_url = ""
     await put_state(state)
 
     logger.info("viewer_navigate_urls: navigated to %d page(s)", len(image_urls))
